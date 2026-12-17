@@ -49,6 +49,8 @@ pipeline {
     
                               if ($bootCompleted -eq "1") {
                                           Write-Host "Android OS is fully booted and ready!"
+										  adb devices -l
+										  Start-Sleep -Seconds 5
                                           break
                                 }
     
@@ -97,10 +99,38 @@ pipeline {
                         exit 1
                     }
 					
-                    Write-Host "Installing APK from $targetApkPath..."
-                    adb install -r $targetApkPath
+					# Resolve connected emulator serial (prefers emulator-* if multiple targets exist)
+                    $devices = @(adb devices | Select-String -Pattern "\tdevice$" | ForEach-Object { ($_ -split "\t")[0].Trim() })
+                    $emulatorSerial = $devices | Where-Object { $_ -like "emulator-*" } | Select-Object -First 1
+                    if (-not $emulatorSerial -and $devices.Count -gt 0) {
+                        $emulatorSerial = $devices[0]
+                    }
+                    if (-not $emulatorSerial) {
+                        Write-Error "No online ADB device/emulator found before APK install!"
+                        adb devices -l
+                        exit 1
+                    }
+
+                    Write-Host "Target ADB device: $emulatorSerial"
+                    adb -s $emulatorSerial wait-for-device
                     
-                    if (\$LASTEXITCODE -eq 0) {
+					# Wait briefly for Android's package service to respond cleanly
+                    $pmReady = $false
+                    for ($i = 0; $i -lt 15; $i++) {
+                        $pkgCheck = adb -s $emulatorSerial shell pm path android 2>$null
+                        if ($LASTEXITCODE -eq 0 -and $pkgCheck -match "package:") {
+                            $pmReady = $true
+                            break
+                        }
+                        Start-Sleep -Seconds 2
+                    }
+                    if (-not $pmReady) {
+                          Write-Warning "Package manager check did not confirm 'android' path before install; attempting install anyway."
+                    }
+					Write-Host "Installing APK from $targetApkPath to $emulatorSerial..."
+                    adb -s $emulatorSerial install -r $targetApkPath
+                    
+                    if ($LASTEXITCODE -eq 0) {
                         Write-Host "App installed successfully!"
                     } else {
                         Write-Error "Failed to install APK!"
